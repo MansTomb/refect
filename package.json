@@ -1,0 +1,55 @@
+{
+  "name": "refect",
+  "version": "0.1.0",
+  "description": "Local-first sync engine on Effect: an outbox client with pluggable storage and a SQL change log with SQLite and PostgreSQL adapters",
+  "license": "MIT",
+  "repository": "github:MansTomb/refect",
+  "files": [
+    "src"
+  ],
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": "./src/index.ts",
+    "./protocol": "./src/protocol.ts",
+    "./server": "./src/server.ts",
+    "./server/sqlite": "./src/server/sqlite.ts",
+    "./server/pg": "./src/server/pg.ts",
+    "./client": "./src/client.ts",
+    "./client/headless": "./src/client-headless.ts",
+    "./assets": "./src/assets.ts",
+    "./assets/node": "./src/assets/fs-cas.ts"
+  },
+  "scripts": {
+    "check": "bun run typecheck && bun run lint && bun run test",
+    "typecheck": "tsrs --noEmit -p tsconfig.json",
+    "lint": "vp check",
+    "format": "vp fmt",
+    "test": "bun test",
+    "test:pg": "bun scripts/test-pg.ts"
+  },
+  "devDependencies": {
+    "@effect/platform-node": "4.2.0",
+    "@effect/sql-pg": "4.2.0",
+    "@effect/sql-sqlite-bun": "4.2.0",
+    "@types/bun": "1.4.4",
+    "effect": "4.2.0",
+    "tsrs": "0.20.0-ts7.1.0-beta",
+    "typescript": "7.0.2",
+    "vite-plus": "1.4.0"
+  },
+  "peerDependencies": {
+    "@effect/platform-node": "^4.2.0",
+    "@effect/sql-pg": "^4.2.0",
+    "effect": "^4.2.0"
+  },
+  "peerDependenciesMeta": {
+    "@effect/platform-node": {
+      "optional": true
+    },
+    "@effect/sql-pg": {
+      "optional": true
+    }
+  },
+  "packageManager": "bun@1.4.4"
+}
