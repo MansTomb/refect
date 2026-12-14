@@ -134,6 +134,38 @@ const setup = Effect.fnUntraced(function* (options?: {
   return { server, open, disk, network };
 });
 
+test("the leading tab recovers a failed channel subscription for its followers", () =>
+  runTest(
+    Effect.gen(function* () {
+      const { server, open } = yield* setup({ initialScope: null });
+      const channel = scopeId("channel", "general");
+      yield* server.upsert({ entity: "chat_message", id: "m1", scope: channel, value: "Earlier" });
+      const leader = yield* open("leader", {
+        upstream: Layer.succeed(SyncTransport, {
+          ...server.transport,
+          subscribeScope: () =>
+            Effect.fail(new SyncTransportError({ reason: "offline", message: "lost subscribe" })),
+        }),
+      });
+      yield* eventually(isLive(leader), { advance: true });
+      const tab = yield* open("reader");
+      yield* eventually(isLive(tab), { advance: true });
+      yield* tab.client.acquireScope(channel).pipe(Scope.provide(tab.scope));
+      const messages = tab.client.collectionAtom("chat_message", channel);
+      yield* eventually(
+        Effect.sync(() => read(tab.registry, messages).includes("Earlier")),
+        { advance: true },
+      );
+      yield* server.upsert({ entity: "chat_message", id: "m2", scope: channel, value: "Later" });
+      yield* eventually(
+        Effect.sync(() => read(tab.registry, messages).includes("Later")),
+        { advance: true },
+      );
+      yield* Scope.close(tab.scope, Exit.void);
+      yield* Scope.close(leader.scope, Exit.void);
+    }),
+  ));
+
 const makeFakeLocks = () => {
   let held = false;
   const queue: Array<() => void> = [];

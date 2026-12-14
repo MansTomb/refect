@@ -4,6 +4,7 @@ import { TestClock } from "effect/testing";
 import { AtomRegistry } from "effect/reactivity";
 import { MemorySyncServer } from "../src/client/memory-server";
 import { makeMemoryBusNetwork, runHub } from "../src/client/multitab";
+import { SyncTransportError } from "../src/client/model";
 import { SyncClient } from "../src/client/runtime";
 import { makeMemoryDisk, memoryStorage } from "../src/client/storage";
 import {
@@ -70,6 +71,29 @@ const openClient = Effect.fnUntraced(function* (
 });
 
 describe("cold load", () => {
+  test("a failed subscription reconnects with the held task space and receives later changes", () =>
+    runTest(
+      Effect.gen(function* () {
+        const { server, transport, connect } = yield* gatedServer();
+        const { client, tasks, isLive } = yield* openClient({
+          ...transport,
+          subscribeScope: () =>
+            Effect.fail(
+              new SyncTransportError({ reason: "disconnected", message: "lost subscribe" }),
+            ),
+        });
+        yield* connect;
+        yield* eventually(isLive);
+        yield* client.acquireScope(TASKS);
+        yield* eventually(
+          Effect.sync(() => tasks().length === 2),
+          { advance: true },
+        );
+        yield* server.upsert({ entity: "task", id: "t-3", scope: TASKS, value: "Live" });
+        yield* eventually(Effect.sync(() => tasks().includes("Live")));
+      }),
+    ));
+
   test("rows a screen prefetched before the first Bootstrap survive it", () =>
     runTest(
       Effect.gen(function* () {

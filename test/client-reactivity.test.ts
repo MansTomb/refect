@@ -197,6 +197,12 @@ describe("reactive atoms", () => {
             serverTime: 0,
           },
         });
+        yield* older.store.apply({
+          _tag: "ScopeHydrate",
+          scope: ZERNO,
+          records: [{ entity: "thread", id: "t-1", scope: ZERNO, value: "cached", updatedAt: 0 }],
+          syncSeq: SyncSeq.make(7),
+        });
         yield* older.store.flush;
 
         const same = yield* openHydrationStore(disk, 1);
@@ -207,6 +213,9 @@ describe("reactive atoms", () => {
         yield* newer.store.hydrate;
         expect(read(newer.registry, newer.store.entityAtom("workspace", "w-1"))).toBe("cached");
         expect(yield* newer.store.resumeSeq).toBe(SyncSeq.make(0));
+        expect(yield* same.store.scopeSeq(ZERNO)).toBe(SyncSeq.make(7));
+        expect(yield* newer.store.scopeSeq(ZERNO)).toBe(SyncSeq.make(0));
+        expect(read(newer.registry, newer.store.entityAtom("thread", "t-1"))).toBe("cached");
       }),
     ));
 

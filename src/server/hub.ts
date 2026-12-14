@@ -206,6 +206,7 @@ export const makeSyncHub = <Viewer, E = never>(policy: VisibilityPolicy<Viewer, 
             return {
               _tag: "ScopeDeltas",
               scope,
+              sinceSeq,
               deltas,
               syncSeq: read.lastSeq,
             } satisfies ScopePrefetchResult;

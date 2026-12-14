@@ -46,7 +46,7 @@ import { MutationOutbox, defaultRetrySchedule, type MutationInput } from "./outb
 import { SyncStorage, makeMemoryDisk, memoryStorage, type MemoryDisk } from "./storage";
 import * as Store from "./store";
 import { SyncStore, type SyncStoreOptions } from "./store";
-import { PeerChannel, SyncTransport, type PeerEvent } from "./transport";
+import { PeerChannel, SyncTransport, makeScopeRecovery, type PeerEvent } from "./transport";
 import { toMutationInput, type SyncEntity, type SyncMutation } from "./typed";
 
 export interface Interface {
@@ -121,6 +121,7 @@ export const makeSyncClient = Effect.fnUntraced(function* (options: SyncClientOp
   const scopeLinger = Duration.fromInputUnsafe(options.scopeLinger ?? defaultScopeLinger);
   const maxLingeredScopes = Math.max(0, options.maxLingeredScopes ?? defaultMaxLingeredScopes);
 
+  const recovery = makeScopeRecovery();
   const activeScopeCounts = new Map<ScopeId, number>();
   const inFlightPrefetches = new Set<ScopeId>();
   const lastPrefetchedAt = new Map<ScopeId, number>();
@@ -152,7 +153,7 @@ export const makeSyncClient = Effect.fnUntraced(function* (options: SyncClientOp
           const subscribe = transport.subscribeScope;
           if (subscribe === undefined || currentStreamId !== streamId) return;
           const sinceSeq = yield* store.scopeSeq(scope);
-          yield* subscribe(streamId, scope, sinceSeq).pipe(Effect.ignore);
+          yield* recovery.control(streamId, subscribe(streamId, scope, sinceSeq));
         }),
       { discard: true },
     );
@@ -212,7 +213,7 @@ export const makeSyncClient = Effect.fnUntraced(function* (options: SyncClientOp
           }
         }),
       );
-      return transport.stream(resumeSeq, { streamId, activeScopes });
+      return recovery.watch(streamId, transport.stream(resumeSeq, { streamId, activeScopes }));
     }),
   ).pipe(
     Stream.concat(Stream.fail(streamEnded)),
@@ -256,7 +257,7 @@ export const makeSyncClient = Effect.fnUntraced(function* (options: SyncClientOp
       if (activeScopeCounts.has(scope) || !streamScopes.delete(scope)) return Effect.void;
       const streamId = currentStreamId;
       if (transport.unsubscribeScope === undefined || streamId === null) return Effect.void;
-      return transport.unsubscribeScope(streamId, scope).pipe(Effect.ignore);
+      return recovery.control(streamId, transport.unsubscribeScope(streamId, scope));
     });
 
   const cancelLinger = (scope: ScopeId) =>

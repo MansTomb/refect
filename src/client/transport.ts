@@ -1,4 +1,4 @@
-import { Context, Duration, Effect, Layer, Stream } from "effect";
+import { Context, Deferred, Duration, Effect, Layer, Stream } from "effect";
 import type {
   ClientId,
   MutationEnvelope,
@@ -56,6 +56,33 @@ export const answerWithin =
           }),
         ),
     });
+
+export const makeScopeRecovery = () => {
+  let active:
+    | { readonly id: SyncStreamId; readonly failed: Deferred.Deferred<never, SyncTransportError> }
+    | undefined;
+  const watch = (id: SyncStreamId, stream: Stream.Stream<SyncPacket, SyncTransportError>) =>
+    Stream.unwrap(
+      Effect.gen(function* () {
+        const failed = yield* Deferred.make<never, SyncTransportError>();
+        active = { id, failed };
+        yield* Effect.addFinalizer(() =>
+          Effect.sync(() => {
+            if (active?.failed === failed) active = undefined;
+          }),
+        );
+        return stream.pipe(Stream.interruptWhen(Deferred.await(failed)));
+      }),
+    );
+  const control = (id: SyncStreamId, request: Effect.Effect<void, SyncTransportError>) =>
+    request.pipe(
+      answerWithin(defaultAnswerDeadline),
+      Effect.catch((error) =>
+        active?.id === id ? Deferred.fail(active.failed, error).pipe(Effect.asVoid) : Effect.void,
+      ),
+    );
+  return { watch, control };
+};
 
 export class SyncTransport extends Context.Service<SyncTransport, Interface>()(
   "refect/client/SyncTransport",

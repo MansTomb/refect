@@ -55,7 +55,7 @@ import {
   type OutboxRequest,
   type SettledRow,
 } from "./outbox-plan";
-import { SyncStorage, type CommitRequest, type OutboxState } from "./storage";
+import { SyncStorage, type CommitRequest, type CommitResult, type OutboxState } from "./storage";
 
 export interface OutboxEntry {
   readonly mutation: PendingMutation;
@@ -276,6 +276,18 @@ export const makeSyncStore = Effect.fnUntraced(function* (options: SyncStoreOpti
   const baseSeqs = new Map<string, SyncSeq>();
   const baseByScope = new Map<ScopeId, Set<string>>();
   const hydratedScopes = new Map<ScopeId, ScopeCheckpoint>();
+  const memoryOnlyScopes = new Set<ScopeId>();
+  const pendingDeletes = new Map<ScopeId, Map<string, SyncSeq>>();
+  const newerThan = (key: string, scope: SyncScope, seq: SyncSeq) =>
+    (baseSeqs.get(key) ?? syncSeqZero) > seq ||
+    (scope !== null && (pendingDeletes.get(scope)?.get(key) ?? syncSeqZero) > seq);
+  const coverScope = (scope: ScopeId, seq: SyncSeq, now: number) => {
+    hydratedScopes.set(scope, { seq, lastUsedAt: now });
+    const deletes = pendingDeletes.get(scope);
+    if (deletes === undefined) return;
+    for (const [key, at] of deletes) if (at <= seq) deletes.delete(key);
+    if (deletes.size === 0) pendingDeletes.delete(scope);
+  };
   const revokedScopes = new Map<ScopeId, SyncSeq>();
   const effective = new Map<string, SyncRecord>();
   const collections = new Map<string, Set<string>>();
@@ -666,6 +678,8 @@ export const makeSyncStore = Effect.fnUntraced(function* (options: SyncStoreOpti
     baseSeqs.clear();
     baseByScope.clear();
     hydratedScopes.clear();
+    memoryOnlyScopes.clear();
+    pendingDeletes.clear();
     baseIncomplete = false;
     dirty.replaceAll = true;
     dirty.allowRegression = dirty.allowRegression || allowRegression;
@@ -967,20 +981,19 @@ export const makeSyncStore = Effect.fnUntraced(function* (options: SyncStoreOpti
     }
   };
 
-  const advanceScopeCheckpoint = (scope: ScopeId, seq: SyncSeq, now: number) => {
-    const existing = hydratedScopes.get(scope);
-    hydratedScopes.set(scope, {
-      seq: existing === undefined ? seq : maxSeq(existing.seq, seq),
-      lastUsedAt: now,
-    });
-  };
-
-  const writeDelta = (delta: SyncDelta, changed: Set<string>, force: boolean, now?: number) => {
+  const writeDelta = (delta: SyncDelta, changed: Set<string>, force: boolean) => {
     const key = recordKey(delta);
+    if (newerThan(key, delta.scope, delta.seq)) return;
     if (delta.op === "delete") {
       deleteBase(key, changed, delta.seq, force);
-      if (now !== undefined && delta.scope !== null && hydratedScopes.has(delta.scope)) {
-        advanceScopeCheckpoint(delta.scope, delta.seq, now);
+      if (
+        !force &&
+        delta.scope !== null &&
+        (hydratedScopes.get(delta.scope)?.seq ?? syncSeqZero) < delta.seq
+      ) {
+        const deletes = pendingDeletes.get(delta.scope) ?? new Map<string, SyncSeq>();
+        deletes.set(key, delta.seq);
+        pendingDeletes.set(delta.scope, deletes);
       }
     } else {
       const record: SyncRecord = {
@@ -990,15 +1003,14 @@ export const makeSyncStore = Effect.fnUntraced(function* (options: SyncStoreOpti
         value: delta.value,
         updatedAt: delta.at,
       };
-      putBase(record, changed, delta.seq, force);
       if (
-        now !== undefined &&
+        !force &&
         delta.scope !== null &&
         tierOf(record) === 1 &&
-        hydratedScopes.has(delta.scope)
-      ) {
-        advanceScopeCheckpoint(delta.scope, delta.seq, now);
-      }
+        (hydratedScopes.get(delta.scope)?.seq ?? syncSeqZero) >= delta.seq
+      )
+        return;
+      putBase(record, changed, delta.seq, force);
     }
   };
 
@@ -1023,7 +1035,11 @@ export const makeSyncStore = Effect.fnUntraced(function* (options: SyncStoreOpti
     }
     let next = seq;
     if (delta.seq > seq) {
-      writeDelta(delta, changed, false, now);
+      const checkpoint = delta.scope === null ? undefined : hydratedScopes.get(delta.scope);
+      writeDelta(delta, changed, false);
+      if (delta.scope !== null && checkpoint !== undefined && delta.seq === checkpoint.seq + 1) {
+        coverScope(delta.scope, delta.seq, now);
+      }
       next = delta.seq;
     }
     if (delta.ackMutationId !== null) {
@@ -1100,12 +1116,21 @@ export const makeSyncStore = Effect.fnUntraced(function* (options: SyncStoreOpti
         const incoming = new Set(packet.records.map(recordKey));
         for (const key of Array.from(baseByScope.get(packet.scope) ?? [])) {
           const existing = base.get(key);
-          if (!incoming.has(key) && existing !== undefined && tierOf(existing) === 1) {
+          if (
+            !incoming.has(key) &&
+            existing !== undefined &&
+            tierOf(existing) === 1 &&
+            !newerThan(key, packet.scope, packet.syncSeq)
+          ) {
             deleteBase(key, changed, packet.syncSeq, true);
           }
         }
-        for (const record of packet.records) putBase(record, changed, packet.syncSeq, true);
-        hydratedScopes.set(packet.scope, { seq: packet.syncSeq, lastUsedAt: now });
+        for (const record of packet.records) {
+          if (!newerThan(recordKey(record), record.scope, packet.syncSeq))
+            putBase(record, changed, packet.syncSeq, true);
+        }
+        memoryOnlyScopes.delete(packet.scope);
+        coverScope(packet.scope, packet.syncSeq, now);
         return seq;
       }
       case "ScopeDeltas": {
@@ -1114,14 +1139,12 @@ export const makeSyncStore = Effect.fnUntraced(function* (options: SyncStoreOpti
         const existingCheckpoint = hydratedScopes.get(packet.scope);
         if (existingCheckpoint === undefined) return seq;
         const knownSeq = existingCheckpoint.seq;
+        if (packet.sinceSeq !== undefined && packet.sinceSeq > knownSeq) return seq;
         if (packet.syncSeq < knownSeq) return seq;
         const minSeq = revokedSeq === undefined ? knownSeq : maxSeq(knownSeq, revokedSeq);
         for (const delta of packet.deltas) applyScopedDelta(delta, minSeq, changed, now);
         if (revokedSeq !== undefined) revokedScopes.delete(packet.scope);
-        hydratedScopes.set(packet.scope, {
-          seq: maxSeq(knownSeq, packet.syncSeq),
-          lastUsedAt: now,
-        });
+        coverScope(packet.scope, packet.syncSeq, now);
         return seq;
       }
       case "ScopeEvict": {
@@ -1137,6 +1160,8 @@ export const makeSyncStore = Effect.fnUntraced(function* (options: SyncStoreOpti
           deleteBase(key, changed, nextSeq, true);
         }
         hydratedScopes.delete(packet.scope);
+        memoryOnlyScopes.delete(packet.scope);
+        pendingDeletes.delete(packet.scope);
         pendingEvictions.push(packet.scope);
         return nextSeq;
       }
@@ -1156,7 +1181,9 @@ export const makeSyncStore = Effect.fnUntraced(function* (options: SyncStoreOpti
 
   const snapshotHydratedScopes = (): HydratedScopesMap => {
     const out: Record<string, ScopeCheckpoint> = {};
-    for (const [scope, checkpoint] of hydratedScopes) out[scope] = checkpoint;
+    for (const [scope, checkpoint] of hydratedScopes) {
+      if (!memoryOnlyScopes.has(scope) && !pendingDeletes.has(scope)) out[scope] = checkpoint;
+    }
     return out;
   };
 
@@ -1240,6 +1267,13 @@ export const makeSyncStore = Effect.fnUntraced(function* (options: SyncStoreOpti
 
   let failedCommits = 0;
 
+  const noteEvictions = (result: CommitResult) => {
+    if (result.budgetIncomplete) baseIncomplete = true;
+    for (const scope of result.evictedScopes) {
+      if (hydratedScopes.has(scope)) memoryOnlyScopes.add(scope);
+    }
+  };
+
   const commitDirty = Effect.suspend(() => {
     const pending = takeCommit();
     if (pending === null) return Effect.void;
@@ -1247,11 +1281,7 @@ export const makeSyncStore = Effect.fnUntraced(function* (options: SyncStoreOpti
       Effect.tap((result) =>
         Effect.sync(() => {
           failedCommits = 0;
-          if (result.budgetIncomplete) baseIncomplete = true;
-          for (const evictedScope of result.evictedScopes) {
-            hydratedScopes.delete(evictedScope);
-          }
-          if (result.evictedScopes.length > 0) Atom.batch(refreshScopeFlags);
+          noteEvictions(result);
           if (pending.replaceAll) coverageGap = false;
           if (!coverageGap && pending.request.meta !== undefined) {
             caughtUpSeq = maxSeq(caughtUpSeq, pending.request.meta.syncSeq);
@@ -1318,6 +1348,8 @@ export const makeSyncStore = Effect.fnUntraced(function* (options: SyncStoreOpti
       const changed = new Set<string>(base.keys());
       open = true;
       hydratedScopes.clear();
+      memoryOnlyScopes.clear();
+      pendingDeletes.clear();
       revokedScopes.clear();
       base.clear();
       baseSeqs.clear();
@@ -1350,7 +1382,11 @@ export const makeSyncStore = Effect.fnUntraced(function* (options: SyncStoreOpti
             ? syncSeqZero
             : meta.syncSeq,
       });
-      if (Option.isSome(usable) && usable.value.hydratedScopes !== undefined) {
+      if (
+        Option.isSome(usable) &&
+        !staleGeneration(options.bootstrapGeneration, usable.value) &&
+        usable.value.hydratedScopes !== undefined
+      ) {
         for (const [rawScope, checkpoint] of Object.entries(usable.value.hydratedScopes)) {
           const decoded = decodeScopeOption(rawScope);
           if (Option.isSome(decoded)) hydratedScopes.set(decoded.value, checkpoint);
@@ -1395,9 +1431,12 @@ export const makeSyncStore = Effect.fnUntraced(function* (options: SyncStoreOpti
   const writeOutbox = (ops: ReadonlyArray<OutboxOp>) =>
     Effect.flatMap(Clock.currentTimeMillis, (now) =>
       open
-        ? storage
-            .commit({ outbox: outboxRequest(ops, now) })
-            .pipe(Effect.flatMap((result) => adoptState(result.outbox)))
+        ? storage.commit({ outbox: outboxRequest(ops, now) }).pipe(
+            Effect.flatMap((result) => {
+              noteEvictions(result);
+              return adoptState(result.outbox);
+            }),
+          )
         : Effect.succeed<ReadonlyArray<SettledRow>>([]),
     );
 
@@ -1589,6 +1628,8 @@ export const makeSyncStore = Effect.fnUntraced(function* (options: SyncStoreOpti
     open = false;
     baseIncomplete = false;
     hydratedScopes.clear();
+    memoryOnlyScopes.clear();
+    pendingDeletes.clear();
     revokedScopes.clear();
     inFlight.clear();
     parked.clear();
@@ -1626,7 +1667,10 @@ export const makeSyncStore = Effect.fnUntraced(function* (options: SyncStoreOpti
     apply,
     status: Effect.sync(() => status),
     resumeSeq: Effect.sync(() => (baseIncomplete ? syncSeqZero : status.syncSeq)),
-    scopeSeq: (scope) => Effect.sync(() => hydratedScopes.get(scope)?.seq ?? syncSeqZero),
+    scopeSeq: (scope) =>
+      Effect.sync(() =>
+        memoryOnlyScopes.has(scope) ? syncSeqZero : (hydratedScopes.get(scope)?.seq ?? syncSeqZero),
+      ),
     scopeHydrated: scopeHydratedFamily,
     touchScope,
     entries: Effect.sync(() => entries),

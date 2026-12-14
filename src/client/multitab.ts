@@ -33,6 +33,7 @@ import { cappedExponential } from "./outbox";
 import {
   PeerChannel,
   SyncTransport,
+  makeScopeRecovery,
   type Interface as TransportInterface,
   type OutboxEvent,
   type PeerChannelInterface,
@@ -310,6 +311,7 @@ const purgeScopeFromBuffer = (
 
 export const runHub = Effect.fnUntraced(function* (options: HubOptions) {
   const { bus, upstream } = options;
+  const recovery = makeScopeRecovery();
   const hubId = options.hubId ?? (yield* randomUuid);
   const bufferLimit = options.bufferLimit ?? 2_000;
   const reconnectSchedule =
@@ -472,26 +474,32 @@ export const runHub = Effect.fnUntraced(function* (options: HubOptions) {
       if (streamId === null || upstream.subscribeScope === undefined) return Effect.void;
       upstreamScopes.add(scope);
       return Effect.forkIn(
-        upstream.subscribeScope(streamId, scope, sinceSeq).pipe(Effect.ignore),
+        recovery.control(streamId, upstream.subscribeScope(streamId, scope, sinceSeq)),
         hubScope,
       ).pipe(Effect.asVoid);
     });
 
   const refreshUpstream = (scope: ScopeId, sinceSeq: SyncSeq) =>
-    upstream.prefetchScope === undefined
+    upstream.prefetchScope === undefined || upstreamStreamId === null
       ? Effect.void
       : Effect.forkIn(
-          upstream.prefetchScope(scope, sinceSeq).pipe(
-            Effect.flatMap((result) =>
-              result._tag === "ScopeDeltas" && result.deltas.length === 0
-                ? Effect.void
-                : ordered.withPermits(1)(
-                    Effect.flatMap(remember(result), (accepted) =>
-                      accepted ? bus.post({ _tag: "Packet", hubId, packet: result }) : Effect.void,
-                    ),
-                  ),
-            ),
-            Effect.ignore,
+          recovery.control(
+            upstreamStreamId,
+            upstream
+              .prefetchScope(scope, sinceSeq)
+              .pipe(
+                Effect.flatMap((result) =>
+                  result._tag === "ScopeDeltas" && result.deltas.length === 0
+                    ? Effect.void
+                    : ordered.withPermits(1)(
+                        Effect.flatMap(remember(result), (accepted) =>
+                          accepted
+                            ? bus.post({ _tag: "Packet", hubId, packet: result })
+                            : Effect.void,
+                        ),
+                      ),
+                ),
+              ),
           ),
           hubScope,
         ).pipe(Effect.asVoid);
@@ -522,7 +530,7 @@ export const runHub = Effect.fnUntraced(function* (options: HubOptions) {
       upstreamScopes.delete(scope);
       return upstream.unsubscribeScope === undefined
         ? Effect.void
-        : upstream.unsubscribeScope(upstreamStreamId, scope).pipe(Effect.ignore);
+        : recovery.control(upstreamStreamId, upstream.unsubscribeScope(upstreamStreamId, scope));
     });
 
   const releaseScopeOwner = Effect.fnUntraced(function* (tabId: string, scope: ScopeId) {
@@ -563,7 +571,7 @@ export const runHub = Effect.fnUntraced(function* (options: HubOptions) {
       );
       upstreamScopes = new Set(cursors.map((cursor) => cursor.scope));
       lateAcquires.clear();
-      return upstream.stream(hubSeq, { streamId, activeScopes: cursors });
+      return recovery.watch(streamId, upstream.stream(hubSeq, { streamId, activeScopes: cursors }));
     }),
   ).pipe(
     Stream.concat(Stream.fail(upstreamEnded)),

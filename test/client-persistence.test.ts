@@ -319,6 +319,26 @@ describe("canonical cache persistence", () => {
       }),
     ));
 
+  test("an outbox eviction leaves the current screen hydrated without persisting a false checkpoint", () =>
+    runTest(
+      Effect.gen(function* () {
+        const disk = makeMemoryDisk();
+        const { store, registry } = yield* openStore(disk, { maxBytes: 1200 });
+        const scope = s("a");
+        yield* store.hydrate;
+        yield* store.apply(bootstrap(1, [record("task", "1", scope, "a".repeat(450))]));
+        yield* store.flush;
+        expect(yield* store.scopeSeq(scope)).toBe(SyncSeq.make(1));
+        yield* store.enqueue(bulkyMutation("m-1"));
+        expect(read(registry, store.scopeHydrated(scope))).toBe(true);
+        yield* store.apply({ _tag: "DeltaBatch", deltas: [], syncSeq: SyncSeq.make(2) });
+        yield* store.flush;
+        const reloaded = yield* openStore(disk, { maxBytes: 1200 });
+        yield* reloaded.store.hydrate;
+        expect(yield* reloaded.store.scopeSeq(scope)).toBe(SyncSeq.make(0));
+      }),
+    ));
+
   test("a live upsert for a scope evicted from disk does not recreate its persisted checkpoint", () =>
     runTest(
       Effect.gen(function* () {

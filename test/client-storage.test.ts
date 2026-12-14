@@ -361,6 +361,9 @@ describe("bounded sync storage", () => {
         expect(byScope(channel).toSorted()).toEqual(["m-4", "m-5"]);
         expect(byScope(taskspace).toSorted()).toEqual(["t-1", "t-2", "t-3", "t-4", "t-5"]);
         expect(byScope(fallback)).toEqual(["o-5"]);
+        expect(Option.getOrThrow(snapshot.meta).hydratedScopes).toEqual({
+          [taskspace]: { seq: SyncSeq.make(5), lastUsedAt: 5_000 },
+        });
         expect(Option.map(snapshot.meta, (meta) => meta.incomplete)).toEqual(Option.some(false));
       }),
     ));

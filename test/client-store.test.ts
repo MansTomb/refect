@@ -127,6 +127,67 @@ describe("SyncStore", () => {
       }),
     ));
 
+  test("an older tab can still fill the gap behind a newer tab's replay and live changes", () =>
+    runTest(
+      Effect.gen(function* () {
+        const { store, registry } = yield* openStore(makeMemoryDisk());
+        const scope = scopeId("channel", "general");
+        yield* store.hydrate;
+        yield* store.apply(bootstrap(1, [record("message", "a", scope, "first")]));
+        yield* store.apply({ _tag: "DeltaBatch", deltas: [], syncSeq: SyncSeq.make(4) });
+        yield* store.apply({
+          _tag: "ScopeDeltas",
+          scope,
+          sinceSeq: SyncSeq.make(3),
+          syncSeq: SyncSeq.make(4),
+          deltas: [delta(4, "message", "c", scope, "earlier")],
+        });
+        yield* store.apply({ _tag: "Delta", delta: delta(5, "message", "c", scope, "latest") });
+        yield* store.apply({
+          _tag: "Delta",
+          delta: delta(6, "message", "d", scope, null, "delete"),
+        });
+        expect(yield* store.scopeSeq(scope)).toBe(SyncSeq.make(1));
+        yield* store.apply({
+          _tag: "ScopeDeltas",
+          scope,
+          sinceSeq: SyncSeq.make(1),
+          syncSeq: SyncSeq.make(4),
+          deltas: [
+            delta(2, "message", "b", scope, "missing"),
+            delta(3, "message", "d", scope, "deleted"),
+            delta(4, "message", "c", scope, "earlier"),
+          ],
+        });
+        const messages = store.collectionAtom("message", scope);
+        expect(read(registry, messages)).toEqual(["first", "missing", "latest"]);
+        yield* store.apply({
+          _tag: "ScopeHydrate",
+          scope,
+          syncSeq: SyncSeq.make(4),
+          records: [
+            record("message", "a", scope, "first"),
+            record("message", "b", scope, "missing"),
+            record("message", "d", scope, "deleted"),
+          ],
+        });
+        expect(read(registry, messages)).toEqual(["first", "missing", "latest"]);
+      }),
+    ));
+
+  test("the global stream cannot bring back a task already removed by a newer scope snapshot", () =>
+    runTest(
+      Effect.gen(function* () {
+        const { store, registry } = yield* openStore(makeMemoryDisk());
+        const scope = scopeId("taskspace", "design");
+        yield* store.hydrate;
+        yield* store.apply(bootstrap(1, []));
+        yield* store.apply({ _tag: "ScopeHydrate", scope, syncSeq: SyncSeq.make(5), records: [] });
+        yield* store.apply({ _tag: "Delta", delta: delta(3, "task", "a", scope, "old") });
+        expect(read(registry, store.collectionAtom("task", scope))).toEqual([]);
+      }),
+    ));
+
   test("moves a record between collections when its scope changes", () =>
     runTest(
       Effect.gen(function* () {

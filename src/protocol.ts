@@ -93,6 +93,7 @@ const scopeHydrateFields = {
 };
 
 const scopeDeltasFields = {
+  sinceSeq: Schema.optionalKey(SyncSeq),
   scope: ScopeId,
   deltas: Schema.Array(SyncDelta),
   syncSeq: SyncSeq,

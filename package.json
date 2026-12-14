@@ -1,6 +1,6 @@
 {
   "name": "refect",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Local-first sync engine on Effect: an outbox client with pluggable storage and a SQL change log with SQLite and PostgreSQL adapters",
   "license": "MIT",
   "repository": "github:MansTomb/refect",

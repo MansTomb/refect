@@ -120,7 +120,7 @@ export const makeMemorySyncServer = Effect.fnUntraced(function* () {
   const catchupForScope = (scope: ScopeId, sinceSeq: SyncSeq): ScopePrefetchResult => {
     if (sinceSeq > syncSeqZero && sinceSeq >= floorSeq && sinceSeq <= seq) {
       const deltas = log.filter((delta) => delta.scope === scope && delta.seq > sinceSeq);
-      return { _tag: "ScopeDeltas", scope, deltas, syncSeq: seq };
+      return { _tag: "ScopeDeltas", scope, sinceSeq, deltas, syncSeq: seq };
     }
     const scopedRecords = Array.from(records.values()).filter((record) => record.scope === scope);
     return { _tag: "ScopeHydrate", scope, records: scopedRecords, syncSeq: seq };

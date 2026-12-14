@@ -192,10 +192,12 @@ const enforceGroupLimits = (
     readonly recency: number;
     readonly members: Array<IndexEntry>;
   }> = [];
+  const evictedScopes = new Set<ScopeId>();
   for (const [groupKey, bucket] of groups.entries()) {
     const limit = resolveTier1GroupLimit(budget, groupKey);
     const ordered = bucket.members.toSorted(byRecency);
     const cap = Number.isFinite(limit) ? Math.max(0, Math.floor(limit)) : ordered.length;
+    if (ordered.length > cap && bucket.scope !== null) evictedScopes.add(bucket.scope);
     for (const extra of ordered.slice(cap)) evicted.push(extra.key);
     const kept = ordered.slice(0, cap);
     if (kept.length > 0) {
@@ -207,7 +209,6 @@ const enforceGroupLimits = (
     }
   }
   survivors.sort((a, b) => b.recency - a.recency);
-  const evictedScopes = new Set<ScopeId>();
   for (const group of survivors.slice(budget.maxTier1Groups)) {
     for (const member of group.members) evicted.push(member.key);
     if (group.scope !== null) evictedScopes.add(group.scope);

@@ -156,7 +156,7 @@ export const OutboxRowState = Schema.TaggedUnion({
 });
 export type OutboxRowState = typeof OutboxRowState.Type;
 
-export const tabProtocol = 1;
+export const tabProtocol = 2;
 
 export const StoredOutboxEntry = Schema.Struct({
   mutationId: MutationId,
