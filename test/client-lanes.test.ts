@@ -353,6 +353,35 @@ describe("coalescing", () => {
         expect(durableOrder(disk)).toEqual(order);
       }),
     ));
+  test("a later write on a new thread never replaces the queued write that creates it", () =>
+    runTest(
+      Effect.gen(function* () {
+        const server = yield* MemorySyncServer.make();
+        yield* server.holdMutations;
+        const { client, disk } = yield* openClient(server);
+
+        const held = yield* client.mutate(write("undeclared"));
+        const request = yield* server.nextMutation;
+        const create = yield* client.mutate(
+          write("create", { creates: "t", coalesceKey: "title:t" }),
+        );
+        const rename = yield* client.mutate(
+          write("rename", { dependsOn: "t", coalesceKey: "title:t" }),
+        );
+        yield* client.flush;
+        const order = [held, create, rename].map(({ mutationId }) => mutationId);
+        expect(yield* pendingIds(client)).toEqual(order);
+        expect(durableOrder(disk)).toEqual(order);
+
+        yield* request.respond({
+          _tag: "Applied",
+          mutationId: held.mutationId,
+          syncSeq: yield* server.syncSeq,
+        });
+        const sent = yield* server.nextMutation;
+        expect(sent.envelope.mutationId).toBe(create.mutationId);
+      }),
+    ));
 });
 
 describe("creation cascade", () => {

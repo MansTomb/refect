@@ -48,9 +48,9 @@ import {
   type SyncStorageError,
 } from "./model";
 import {
-  blocks,
   dependentsOf,
   isOpen,
+  readyToSend,
   type OutboxOp,
   type OutboxRequest,
   type SettledRow,
@@ -1513,17 +1513,12 @@ export const makeSyncStore = Effect.fnUntraced(function* (options: SyncStoreOpti
   const claimReady = outboxLock.withPermits(1)(
     Effect.sync(() => {
       const unanswered = entries.filter((entry) => entry.appliedAtSeq === null);
-      const claimed: Array<OutboxEntry> = [];
-      for (const [index, candidate] of unanswered.entries()) {
-        const mutationId = candidate.mutation.envelope.mutationId;
-        if (inFlight.has(mutationId) || parked.has(mutationId)) continue;
-        const blocked = unanswered
-          .slice(0, index)
-          .some((earlier) => blocks(earlier.mutation, candidate.mutation));
-        if (blocked) continue;
-        inFlight.add(mutationId);
-        claimed.push(candidate);
-      }
+      const claimed = readyToSend(
+        unanswered,
+        (entry) => entry.mutation,
+        (mutationId) => inFlight.has(mutationId) || parked.has(mutationId),
+      );
+      for (const entry of claimed) inFlight.add(entry.mutation.envelope.mutationId);
       return claimed;
     }),
   );
