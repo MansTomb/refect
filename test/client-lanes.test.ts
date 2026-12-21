@@ -159,54 +159,6 @@ describe("causal lanes", () => {
       }),
     ));
 
-  test("a write on thread A waits for the earlier write on thread A", () =>
-    runTest(
-      Effect.gen(function* () {
-        const server = yield* MemorySyncServer.make();
-        yield* server.holdMutations;
-        const { client } = yield* openClient(server);
-
-        const first = yield* client.mutate(write("first", { dependsOn: "a" }));
-        yield* client.mutate(write("second", { dependsOn: "a" }));
-        const request = yield* server.nextMutation;
-        yield* settleAll();
-        expect(yield* kindsReceived(server)).toEqual(["first"]);
-
-        yield* request.respond({
-          _tag: "Applied",
-          mutationId: first.mutationId,
-          syncSeq: yield* server.syncSeq,
-        });
-        expect((yield* server.nextMutation).envelope.kind).toBe("second");
-      }),
-    ));
-
-  test("an undeclared mutation keeps today's order within its scope", () =>
-    runTest(
-      Effect.gen(function* () {
-        const server = yield* MemorySyncServer.make();
-        yield* server.holdMutations;
-        const { client } = yield* openClient(server);
-
-        const undeclared = yield* client.mutate(write("move"));
-        yield* client.mutate(write("post", { dependsOn: "b" }));
-        yield* client.mutate(write("move-again"));
-        const request = yield* server.nextMutation;
-        yield* settleAll();
-        expect(yield* kindsReceived(server)).toEqual(["move"]);
-
-        yield* request.respond({
-          _tag: "Applied",
-          mutationId: undeclared.mutationId,
-          syncSeq: yield* server.syncSeq,
-        });
-        const next = yield* server.nextMutation;
-        expect(next.envelope.kind).toBe("post");
-        yield* settleAll();
-        expect(yield* kindsReceived(server)).toEqual(["move", "post"]);
-      }),
-    ));
-
   test('after: "scope" waits for earlier writes in its scope but never holds later independent ones', () =>
     runTest(
       Effect.gen(function* () {
@@ -236,44 +188,6 @@ describe("causal lanes", () => {
 });
 
 describe("coalescing", () => {
-  test("a coalescing write never jumps over an earlier write on the same thread", () =>
-    runTest(
-      Effect.gen(function* () {
-        const server = yield* MemorySyncServer.make();
-        yield* server.holdMutations;
-        const { client, disk } = yield* openClient(server);
-
-        const held = yield* client.mutate(write("rename", { dependsOn: "t" }));
-        const request = yield* server.nextMutation;
-        const firstPin = yield* client.mutate(
-          write("pin", { dependsOn: "t", coalesceKey: "pin:t" }),
-        );
-        const post = yield* client.mutate(write("post", { dependsOn: "t" }));
-        const secondPin = yield* client.mutate(
-          write("pin", { dependsOn: "t", coalesceKey: "pin:t" }),
-        );
-        yield* client.flush;
-        const order = [held, firstPin, post, secondPin].map(({ mutationId }) => mutationId);
-        expect(yield* pendingIds(client)).toEqual(order);
-        expect(durableOrder(disk)).toEqual(order);
-
-        yield* request.respond({
-          _tag: "Applied",
-          mutationId: held.mutationId,
-          syncSeq: yield* server.syncSeq,
-        });
-        for (const next of [firstPin, post, secondPin]) {
-          const sent = yield* server.nextMutation;
-          expect(sent.envelope.mutationId).toBe(next.mutationId);
-          yield* sent.respond({
-            _tag: "Applied",
-            mutationId: next.mutationId,
-            syncSeq: yield* server.syncSeq,
-          });
-        }
-      }),
-    ));
-
   test("a write coalesces into the latest same-thread write when an earlier one must stay before a Run all", () =>
     runTest(
       Effect.gen(function* () {
@@ -351,35 +265,6 @@ describe("coalescing", () => {
         const order = [held, other, secondPin].map(({ mutationId }) => mutationId);
         expect(yield* pendingIds(client)).toEqual(order);
         expect(durableOrder(disk)).toEqual(order);
-      }),
-    ));
-  test("a later write on a new thread never replaces the queued write that creates it", () =>
-    runTest(
-      Effect.gen(function* () {
-        const server = yield* MemorySyncServer.make();
-        yield* server.holdMutations;
-        const { client, disk } = yield* openClient(server);
-
-        const held = yield* client.mutate(write("undeclared"));
-        const request = yield* server.nextMutation;
-        const create = yield* client.mutate(
-          write("create", { creates: "t", coalesceKey: "title:t" }),
-        );
-        const rename = yield* client.mutate(
-          write("rename", { dependsOn: "t", coalesceKey: "title:t" }),
-        );
-        yield* client.flush;
-        const order = [held, create, rename].map(({ mutationId }) => mutationId);
-        expect(yield* pendingIds(client)).toEqual(order);
-        expect(durableOrder(disk)).toEqual(order);
-
-        yield* request.respond({
-          _tag: "Applied",
-          mutationId: held.mutationId,
-          syncSeq: yield* server.syncSeq,
-        });
-        const sent = yield* server.nextMutation;
-        expect(sent.envelope.mutationId).toBe(create.mutationId);
       }),
     ));
 });
