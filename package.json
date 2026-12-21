@@ -26,7 +26,8 @@
     "lint": "vp check",
     "format": "vp fmt",
     "test": "bun test",
-    "test:pg": "bun scripts/test-pg.ts"
+    "test:pg": "bun scripts/test-pg.ts",
+    "formal": "bun scripts/formal.ts"
   },
   "devDependencies": {
     "@effect/platform-node": "4.2.1",

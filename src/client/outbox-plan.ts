@@ -87,6 +87,19 @@ export const dependentsOf = <A>(
   return items.filter((item) => found.has(item));
 };
 
+export const readyToSend = <A>(
+  unanswered: ReadonlyArray<A>,
+  mutationOf: (item: A) => PendingMutation,
+  isHeld: (mutationId: MutationId) => boolean,
+): ReadonlyArray<A> =>
+  unanswered.filter((candidate, index) => {
+    const mutation = mutationOf(candidate);
+    return (
+      !isHeld(mutation.envelope.mutationId) &&
+      !unanswered.slice(0, index).some((earlier) => blocks(mutationOf(earlier), mutation))
+    );
+  });
+
 const refusedCreation = (
   rows: ReadonlyArray<StoredOutboxEntry>,
   mutation: PendingMutation,
@@ -121,6 +134,8 @@ const coalesceTarget = (
   const index = before.findLastIndex((row) => row.mutation.coalesceKey === key);
   const target = before[index];
   if (target === undefined || target.state._tag !== "Queued") return undefined;
+  const recreated = new Set((replacement.mutation.creates ?? []).map(refKey));
+  if ((target.mutation.creates ?? []).some((ref) => !recreated.has(refKey(ref)))) return undefined;
   const crossesCausalWrite = before
     .slice(index + 1)
     .some(

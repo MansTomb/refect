@@ -41,4 +41,5 @@ Pending marks come from `pendingIds` / `entitySyncState`, the slow notice from `
 
 - `bun run check` runs `tsrs --noEmit`, `vp check` and the test suite on SQLite.
 - `bun run test:pg` starts `agent-test-refect-pg` from `postgres:17-alpine`, runs the suite on SQLite and PostgreSQL, and removes the container. Set `REFECT_TEST_PG_URL` to use an existing server instead.
+- `bun run formal` model-checks the shared outbox (`test/formal/outbox.tla.ts`, the production plan functions) with tla-ts; run it after changing `src/client/outbox-plan.ts`. It needs Node and is not part of `check`.
 - Consumers pin a tag: `"refect": "github:MansTomb/refect#v0.1.0"`. Bump `version` in `package.json` and tag every release.
